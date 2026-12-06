@@ -3,7 +3,8 @@ import cors from "cors";
 const allowedOrigins = [
     "http://localhost:5173",
     "http://localhost:3000",
-    "https://grocery-mart-npj4.vercel.app",   // ← your frontend URL (exact)
+    "https://blink-basket-six.vercel.app",
+     // ← your frontend URL (exact)
     process.env.FRONTEND_URL,
 ].filter(Boolean) as string[];
 
