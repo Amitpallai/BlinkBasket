@@ -240,6 +240,7 @@ const refreshAppData = useCallback(async () => {
         setUser(data.user);
         setCartItems(data.user?.cartItems || {});
         if (data.token) localStorage.setItem("token", data.token);
+        else localStorage.removeItem("token");
         localStorage.removeItem("seller_token");
         document.cookie = "sellerToken=; Max-Age=0";
         sessionStorage.removeItem("auth_expired");
@@ -261,6 +262,7 @@ const refreshAppData = useCallback(async () => {
         setUser(data.user);
         setCartItems(data.user?.cartItems || {});
         if (data.token) localStorage.setItem("token", data.token);
+        else localStorage.removeItem("token");
         localStorage.removeItem("seller_token");
         document.cookie = "sellerToken=; Max-Age=0";
         sessionStorage.removeItem("auth_expired");

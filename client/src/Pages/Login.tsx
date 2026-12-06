@@ -26,6 +26,7 @@ const Login: React.FC = () => {
       const { data } = await axios.post(url, credentials);
       if (data.success) {
         if (data.token) localStorage.setItem("token", data.token);
+        else localStorage.removeItem("token");
         localStorage.removeItem("seller_token");
         document.cookie = "sellerToken=; Max-Age=0; path=/; SameSite=strict";
         sessionStorage.removeItem("auth_expired");
