@@ -16,38 +16,45 @@ axios.defaults.withCredentials = true;
 axios.defaults.baseURL =
   import.meta.env.VITE_server_URL || "https://grocery-mart-npj4.vercel.app";
 
-// ✅ COOKIE HELPER — sameSite=None; Secure for cross-site, Lax on localhost
+// ✅ Cookie attribute helper — cross-site safe in prod, Lax on localhost
 const isProd =
   typeof window !== "undefined" &&
   window.location.protocol === "https:" &&
   !window.location.hostname.includes("localhost");
-
 const cookieAttrs = `path=/; ${isProd ? "SameSite=None; Secure;" : "SameSite=Lax;"}`;
 
-// ✅ REQUEST INTERCEPTOR — dual token, seller/user separation preserved
+// ✅ REQUEST INTERCEPTOR — always send a token if ANY exists
 axios.interceptors.request.use(
   (config) => {
     const isSellerEndpoint =
       config.url?.includes("/api/seller") ||
       config.url?.includes("/api/product/stock");
 
-    if (isSellerEndpoint) {
-      const sellerTokenCookie = document.cookie
-        .split("; ")
-        .find((row) => row.startsWith("sellerToken="))
-        ?.split("=")[1];
-      const sellerToken = sellerTokenCookie || localStorage.getItem("seller_token");
-      if (sellerToken) config.headers.Authorization = `Bearer ${sellerToken}`;
+    const userToken = localStorage.getItem("token");
+    const sellerTokenCookie = document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("sellerToken="))
+      ?.split("=")[1];
+    const sellerToken = sellerTokenCookie || localStorage.getItem("seller_token");
+
+    // Prefer the right token, fall back to whichever exists
+    const token = isSellerEndpoint
+      ? sellerToken || userToken
+      : userToken || sellerToken;
+
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
     } else {
-      const userToken = localStorage.getItem("token");
-      if (userToken) config.headers.Authorization = `Bearer ${userToken}`;
+      console.warn(
+        `[axios] No token for ${config.method?.toUpperCase()} ${config.url}`
+      );
     }
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// ✅ RESPONSE INTERCEPTOR — key fix: don't nuke token on random 401s
+// ✅ RESPONSE INTERCEPTOR — only treat as expired if a token actually existed
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -56,14 +63,13 @@ axios.interceptors.response.use(
       "/login",
       "/signup",
       "/logout",
-      "/api/cart", // 🔥 don't treat cart 401 as session expiry
+      "/cart", // 🔥 don't nuke token on cart 401
     ];
     const isAuthCheck = skipAuthEndpoints.some((endpoint) =>
       error.config?.url?.includes(endpoint)
     );
 
     if (error.response?.status === 401 && !isAuthCheck && !error.config?._retry) {
-      // Only act if we actually have a token — otherwise there's nothing to expire
       const hadUserToken = !!localStorage.getItem("token");
       const hadSellerToken =
         !!localStorage.getItem("seller_token") ||
@@ -258,20 +264,24 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
     }
   }, [fetchProducts, fetchSeller, fetchUser]);
 
-  // ✅ USER AUTH — key fix: mark skipNextCartSync so the sync effect doesn't 401
+  // ✅ USER LOGIN — persist token, skip first cart sync
   const login = useCallback(
     async (email: string, password: string) => {
       try {
         const { data } = await axios.post("/api/user/login", { email, password });
         if (data.success) {
-          setUser(data.user);
-          setCartItems(data.user?.cartItems || {});
+          // Persist token FIRST so every subsequent request has it
           if (data.token) localStorage.setItem("token", data.token);
           else localStorage.removeItem("token");
+
           localStorage.removeItem("seller_token");
           document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
           sessionStorage.removeItem("auth_expired");
+
+          setUser(data.user);
+          setCartItems(data.user?.cartItems || {});
           skipNextCartSync.current = true; // 🔥 skip first cart sync
+
           toast.success("Login successful");
           setShowUserLogin(false);
           navigate("/");
@@ -294,14 +304,16 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
           password,
         });
         if (data.success) {
-          setUser(data.user);
-          setCartItems(data.user?.cartItems || {});
           if (data.token) localStorage.setItem("token", data.token);
           else localStorage.removeItem("token");
           localStorage.removeItem("seller_token");
           document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
           sessionStorage.removeItem("auth_expired");
+
+          setUser(data.user);
+          setCartItems(data.user?.cartItems || {});
           skipNextCartSync.current = true;
+
           toast.success("Account created");
           setShowUserSignup(false);
           navigate("/");
@@ -315,7 +327,7 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
     [navigate]
   );
 
-  // ✅ SELLER LOGIN — sameSite=None; Secure on prod
+  // ✅ SELLER LOGIN
   const sellerLogin = useCallback(
     async (email: string, password: string) => {
       try {
@@ -327,10 +339,12 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
           }
           localStorage.removeItem("token");
           document.cookie = `token=; Max-Age=0; ${cookieAttrs}`;
+
           setSeller(data.seller);
           setIsSeller(true);
           setUser(null);
           sessionStorage.removeItem("auth_expired");
+
           toast.success("Seller login successful!");
           setShowSellerLogin(false);
           navigate("/seller");
@@ -461,13 +475,13 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
     return total;
   }, [cartItems, products]);
 
-  // ✅ INIT — 🔥 FIX: removed the `return` that skipped fetchUser after auth_expired
+  // ✅ INIT — 🔥 removed the `return` that skipped fetchUser after auth_expired
   useEffect(() => {
     const init = async () => {
       setIsLoading(true);
       if (sessionStorage.getItem("auth_expired") === "true") {
         sessionStorage.removeItem("auth_expired");
-        // DON'T return — still try to authenticate via /isauth
+        // DON'T return — still let /isauth decide
       }
       await Promise.allSettled([
         fetchUser(),
@@ -514,7 +528,7 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
     }
   }, [showSellerLogin, showSellerSignup]);
 
-  // ✅ Cart sync — 🔥 skip the first sync after login to avoid 401 race
+  // ✅ Cart sync — 🔥 skip first sync after login to avoid 401 race
   useEffect(() => {
     if (!user || isLoading) return;
     if (skipNextCartSync.current) {

@@ -1,14 +1,20 @@
-import cors, { CorsOptions } from "cors";
-import { env } from "./env";
+import cors from "cors";
 
-const corsOptions: CorsOptions = {
-  origin(origin, callback) {
-    // Allow server-to-server and tools without an Origin header.
-    if (!origin) return callback(null, true);
-    if (env.clientOrigins.includes(origin)) return callback(null, true);
-    return callback(new Error(`CORS blocked for origin: ${origin}`));
-  },
-  credentials: true,
-};
+const allowedOrigins = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "https://grocery-mart-npj4.vercel.app",   // ← your frontend URL (exact)
+    process.env.FRONTEND_URL,
+].filter(Boolean) as string[];
 
-export const corsMiddleware = cors(corsOptions);
+export const corsMiddleware = cors({
+    origin: (origin, callback) => {
+        if (!origin) return callback(null, true);          // curl/Postman
+        if (allowedOrigins.includes(origin)) return callback(null, true);
+        console.error(`❌ CORS blocked: ${origin}`);
+        return callback(new Error(`CORS blocked: ${origin}`));
+    },
+    credentials: true,                                     // 🔥 REQUIRED for cookies
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+});

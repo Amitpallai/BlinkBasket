@@ -12,3 +12,4 @@ userRouter.get('/profile', authUser, getProfile)
 userRouter.put('/profile', authUser, updateProfile)
 
 export default userRouter
+    

@@ -19,38 +19,40 @@ const Login: React.FC = () => {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [e.target.name]: e.target.value });
 
-  const submitCredentials = async (credentials: typeof form) => {
-    setLoading(true);
-    try {
-      const url = isSignup ? "/api/user/signup" : "/api/user/login";
-      const { data } = await axios.post(url, credentials);
-      if (data.success) {
-        if (data.token) localStorage.setItem("token", data.token);
-        else localStorage.removeItem("token");
-        localStorage.removeItem("seller_token");
+const submitCredentials = async (credentials: typeof form) => {
+  setLoading(true);
+  try {
+    const url = isSignup ? "/api/user/signup" : "/api/user/login";
+    const { data } = await axios.post(url, credentials);
+    if (data.success) {
+      // 1. Persist token FIRST so every subsequent request can use it
+      if (data.token) localStorage.setItem("token", data.token);
+      else localStorage.removeItem("token");
 
-        // 🔥 sameSite=None; Secure on prod, Lax on localhost
-        const isProd =
-          window.location.protocol === "https:" &&
-          !window.location.hostname.includes("localhost");
-        const attrs = `path=/; ${isProd ? "SameSite=None; Secure;" : "SameSite=Lax;"}`;
-        document.cookie = `sellerToken=; Max-Age=0; ${attrs}`;
+      localStorage.removeItem("seller_token");
 
-        sessionStorage.removeItem("auth_expired");
-        toast.success(data.message || "Success");
-        setUser(data.user);
-        setCartItems(data.user?.cartItems || {});
-        const redirectTo = location.state?.from?.pathname || "/";
-        navigate(redirectTo, { replace: true });
-      } else {
-        toast.error(data.message);
-      }
-    } catch (err: any) {
-      toast.error(err?.response?.data?.message || "Something went wrong");
-    } finally {
-      setLoading(false);
+      // 2. Cookie cleanup — cross-site safe attributes
+      const isProd =
+        window.location.protocol === "https:" &&
+        !window.location.hostname.includes("localhost");
+      const attrs = `path=/; ${isProd ? "SameSite=None; Secure;" : "SameSite=Lax;"}`;
+      document.cookie = `sellerToken=; Max-Age=0; ${attrs}`;
+
+      sessionStorage.removeItem("auth_expired");
+      toast.success(data.message || "Success");
+      setUser(data.user);
+      setCartItems(data.user?.cartItems || {});
+      const redirectTo = location.state?.from?.pathname || "/";
+      navigate(redirectTo, { replace: true });
+    } else {
+      toast.error(data.message);
     }
-  };
+  } catch (err: any) {
+    toast.error(err?.response?.data?.message || "Something went wrong");
+  } finally {
+    setLoading(false);
+  }
+};
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

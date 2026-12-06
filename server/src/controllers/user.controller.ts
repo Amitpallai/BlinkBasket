@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import userModel from "../models/User";
+
 // Extend Request for auth middleware
 interface AuthRequest extends Request {
     userId?: string;
@@ -74,10 +75,17 @@ export const signup = async (
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
 
+        // 🔥 FIXED: return token AND full user object (with _id + cartItems)
         return res.status(201).json({
             success: true,
-            user: { name: user.name, email: user.email },
+            user: {
+                _id: user._id,
+                name: user.name,
+                email: user.email,
+                cartItems: (user as any).cartItems || {},
+            },
             message: "You have signed up successfully",
+            token,
         });
 
     } catch (error: unknown) {
@@ -88,7 +96,6 @@ export const signup = async (
                 message: error.message,
             });
         }
-
         return res.status(500).json({
             success: false,
             message: "Internal server error",
@@ -166,10 +173,17 @@ export const login = async (
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
 
+        // 🔥 FIXED: return token AND full user object (with _id + cartItems)
         return res.status(200).json({
             success: true,
-            user: { name: user.name, email: user.email },
+            user: {
+                _id: user._id,
+                name: user.name,
+                email: user.email,
+                cartItems: (user as any).cartItems || {},
+            },
             message: "You have signed in",
+            token,
         });
 
     } catch (error: unknown) {
@@ -180,7 +194,6 @@ export const login = async (
                 message: error.message,
             });
         }
-
         return res.status(500).json({
             success: false,
             message: "Internal server error",
@@ -225,7 +238,6 @@ export const isAuth = async (
                 message: error.message,
             });
         }
-
         return res.status(500).json({
             success: false,
             message: "Internal server error",
@@ -260,7 +272,6 @@ export const logout = async (
                 message: error.message,
             });
         }
-
         return res.json({
             success: false,
             message: "Internal server error",
@@ -314,7 +325,6 @@ export const getProfile = async (
                 message: error.message,
             });
         }
-
         return res.status(500).json({
             success: false,
             message: "Internal server error",
@@ -379,7 +389,6 @@ export const updateProfile = async (
                 message: error.message,
             });
         }
-
         return res.status(500).json({
             success: false,
             message: "Internal server error",
