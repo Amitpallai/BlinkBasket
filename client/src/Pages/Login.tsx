@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAppContext } from "@/context/AppContext";
 import axios from "axios";
-import {toast} from "sonner";
+import { toast } from "sonner";
 
 const Login: React.FC = () => {
   const navigate = useNavigate();
@@ -28,7 +28,14 @@ const Login: React.FC = () => {
         if (data.token) localStorage.setItem("token", data.token);
         else localStorage.removeItem("token");
         localStorage.removeItem("seller_token");
-        document.cookie = "sellerToken=; Max-Age=0; path=/; SameSite=strict";
+
+        // 🔥 sameSite=None; Secure on prod, Lax on localhost
+        const isProd =
+          window.location.protocol === "https:" &&
+          !window.location.hostname.includes("localhost");
+        const attrs = `path=/; ${isProd ? "SameSite=None; Secure;" : "SameSite=Lax;"}`;
+        document.cookie = `sellerToken=; Max-Age=0; ${attrs}`;
+
         sessionStorage.removeItem("auth_expired");
         toast.success(data.message || "Success");
         setUser(data.user);

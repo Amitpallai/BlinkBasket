@@ -4,6 +4,7 @@ import {
   useEffect,
   useState,
   useCallback,
+  useRef,
   type ReactNode,
 } from "react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
@@ -12,50 +13,71 @@ import axios from "axios";
 
 // ✅ GLOBAL AXIOS CONFIG
 axios.defaults.withCredentials = true;
-axios.defaults.baseURL = import.meta.env.VITE_server_URL || "https://grocery-mart-npj4.vercel.app";
+axios.defaults.baseURL =
+  import.meta.env.VITE_server_URL || "https://grocery-mart-npj4.vercel.app";
 
-// ✅ FIXED INTERCEPTORS - FULL DUAL TOKEN SUPPORT (COOKIE + LOCALSTORAGE + HEADERS)
-// ✅ FIXED INTERCEPTOR - cleaner priority, no conflicts
+// ✅ COOKIE HELPER — sameSite=None; Secure for cross-site, Lax on localhost
+const isProd =
+  typeof window !== "undefined" &&
+  window.location.protocol === "https:" &&
+  !window.location.hostname.includes("localhost");
+
+const cookieAttrs = `path=/; ${isProd ? "SameSite=None; Secure;" : "SameSite=Lax;"}`;
+
+// ✅ REQUEST INTERCEPTOR — dual token, seller/user separation preserved
 axios.interceptors.request.use(
   (config) => {
-    // Check if this is a seller endpoint
     const isSellerEndpoint =
       config.url?.includes("/api/seller") ||
       config.url?.includes("/api/product/stock");
 
     if (isSellerEndpoint) {
-      // Only use seller token for seller endpoints
       const sellerTokenCookie = document.cookie
-        .split('; ')
-        .find(row => row.startsWith('sellerToken='))
-        ?.split('=')[1];
+        .split("; ")
+        .find((row) => row.startsWith("sellerToken="))
+        ?.split("=")[1];
       const sellerToken = sellerTokenCookie || localStorage.getItem("seller_token");
       if (sellerToken) config.headers.Authorization = `Bearer ${sellerToken}`;
     } else {
-      // Only use user token for user/product endpoints
       const userToken = localStorage.getItem("token");
       if (userToken) config.headers.Authorization = `Bearer ${userToken}`;
     }
-
     return config;
   },
   (error) => Promise.reject(error)
 );
 
+// ✅ RESPONSE INTERCEPTOR — key fix: don't nuke token on random 401s
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
-    const skipAuthEndpoints = ['/isauth', '/login', '/signup']; // ✅ Added login/signup to skip
-    const isAuthCheck = skipAuthEndpoints.some(endpoint => 
+    const skipAuthEndpoints = [
+      "/isauth",
+      "/login",
+      "/signup",
+      "/logout",
+      "/api/cart", // 🔥 don't treat cart 401 as session expiry
+    ];
+    const isAuthCheck = skipAuthEndpoints.some((endpoint) =>
       error.config?.url?.includes(endpoint)
     );
 
     if (error.response?.status === 401 && !isAuthCheck && !error.config?._retry) {
-      localStorage.removeItem("token");
-      localStorage.removeItem("seller_token");
-      document.cookie = "sellerToken=; Max-Age=0; path=/; SameSite=strict";
-      sessionStorage.setItem("auth_expired", "true");
-      toast.error("Session expired. Please login again", { id: "session-expired" });
+      // Only act if we actually have a token — otherwise there's nothing to expire
+      const hadUserToken = !!localStorage.getItem("token");
+      const hadSellerToken =
+        !!localStorage.getItem("seller_token") ||
+        document.cookie.includes("sellerToken=");
+
+      if (hadUserToken || hadSellerToken) {
+        localStorage.removeItem("token");
+        localStorage.removeItem("seller_token");
+        document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
+        sessionStorage.setItem("auth_expired", "true");
+        toast.error("Session expired. Please login again", {
+          id: "session-expired",
+        });
+      }
     }
     return Promise.reject(error);
   }
@@ -80,8 +102,19 @@ export type Category = {
 };
 
 type CartItems = Record<string, number>;
-type User = { _id?: string; name?: string; email?: string; cartItems: CartItems } | null;
-type Seller = { _id?: string; name?: string; email?: string; cafeName?: string; storeName?: string } | null;
+type User = {
+  _id?: string;
+  name?: string;
+  email?: string;
+  cartItems: CartItems;
+} | null;
+type Seller = {
+  _id?: string;
+  name?: string;
+  email?: string;
+  cafeName?: string;
+  storeName?: string;
+} | null;
 
 type AppContextType = {
   axios: typeof axios;
@@ -103,16 +136,12 @@ type AppContextType = {
   showSellerSignup: boolean;
   setShowSellerSignup: React.Dispatch<React.SetStateAction<boolean>>;
   currency: string;
-  
-  // User auth
   login: (email: string, password: string) => Promise<void>;
   signup: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  // Seller auth
   sellerLogin: (email: string, password: string) => Promise<void>;
   sellerSignup: (cafeName: string, email: string, password: string) => Promise<void>;
   sellerLogout: () => Promise<void>;
-  // Cart
   addToCart: (itemId: string) => void;
   updateCart: (itemId: string, quantity: number) => void;
   removeCart: (itemId: string) => void;
@@ -135,8 +164,6 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
   const navigate = useNavigate();
   const currency = import.meta.env.VITE_CURRENCY || "₹";
 
-  // State
-  
   const [user, setUser] = useState<User>(null);
   const [seller, setSeller] = useState<Seller>(null);
   const [isSeller, setIsSeller] = useState(false);
@@ -150,6 +177,9 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoading, setIsLoading] = useState(true);
 
+  // 🔥 prevents the first cart sync right after login from causing a 401
+  const skipNextCartSync = useRef(false);
+
   // ✅ Auth checks
   const fetchUser = useCallback(async () => {
     try {
@@ -157,6 +187,8 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
       if (data.success) {
         setUser(data.user);
         setCartItems(data.user?.cartItems || {});
+      } else {
+        setUser(null);
       }
     } catch (error: any) {
       if (error.response?.status !== 401) console.warn("User auth failed");
@@ -170,6 +202,9 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
       if (data.success && data.seller) {
         setSeller(data.seller);
         setIsSeller(true);
+      } else {
+        setSeller(null);
+        setIsSeller(false);
       }
     } catch (error: any) {
       if (error.response?.status !== 401) console.warn("Seller auth failed");
@@ -182,33 +217,25 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
     try {
       const { data } = await axios.get("/api/product/list");
       if (data.success) setProducts(data.products);
-    } catch (error: any) {
+    } catch {
       toast.error("Failed to load products");
     }
   }, []);
 
-  // ✅ FIXED: Changed from /update to /list or /get based on typical server routes
   const fetchCategories = useCallback(async () => {
     try {
-      // Try multiple possible endpoints
       let data;
       try {
         const response = await axios.get("/api/category/list");
         data = response.data;
       } catch {
-        // Fallback to /get if /list doesn't exist
         const response = await axios.get("/api/category/get");
         data = response.data;
       }
-      
-      if (data.success && data.categories) {
-        setCategories(data.categories);
-      } else if (data.categories) {
-        setCategories(data.categories);
-      }
-    } catch (error) {
-      console.warn("Categories fetch failed - endpoint may not exist yet");
-      // Set empty array to avoid repeated errors
+      if (data.success && data.categories) setCategories(data.categories);
+      else if (data.categories) setCategories(data.categories);
+    } catch {
+      console.warn("Categories fetch failed");
       setCategories([]);
     }
   }, []);
@@ -222,168 +249,180 @@ export const AppContextProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
-const refreshAppData = useCallback(async () => {
-  // Don't refresh if currently on seller pages — it can reset isSeller mid-session
-  const isSellerPage = window.location.pathname.startsWith("/seller");
-  if (isSellerPage) {
-    await Promise.allSettled([fetchProducts()]);
-  } else {
-    await Promise.allSettled([fetchUser(), fetchSeller(), fetchProducts()]);
-  }
-}, [fetchProducts, fetchSeller, fetchUser]);
-
-  // ✅ USER AUTH
-  const login = useCallback(async (email: string, password: string) => {
-    try {
-      const { data } = await axios.post("/api/user/login", { email, password });
-      if (data.success) {
-        setUser(data.user);
-        setCartItems(data.user?.cartItems || {});
-        if (data.token) localStorage.setItem("token", data.token);
-        else localStorage.removeItem("token");
-        localStorage.removeItem("seller_token");
-        document.cookie = "sellerToken=; Max-Age=0";
-        sessionStorage.removeItem("auth_expired");
-        toast.success("Login successful");
-        setShowUserLogin(false);
-        navigate("/");
-      } else {
-        toast.error(data.message);
-      }
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Login failed");
-    }
-  }, [navigate]);
-
-  const signup = useCallback(async (name: string, email: string, password: string) => {
-    try {
-      const { data } = await axios.post("/api/user/signup", { name, email, password });
-      if (data.success) {
-        setUser(data.user);
-        setCartItems(data.user?.cartItems || {});
-        if (data.token) localStorage.setItem("token", data.token);
-        else localStorage.removeItem("token");
-        localStorage.removeItem("seller_token");
-        document.cookie = "sellerToken=; Max-Age=0";
-        sessionStorage.removeItem("auth_expired");
-        toast.success("Account created");
-        setShowUserSignup(false);
-        navigate("/");
-      } else {
-        toast.error(data.message);
-      }
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Signup failed");
-    }
-  }, [navigate]);
-
-  // ✅ SELLER AUTH - FIXED TOKEN HANDLING WITH BETTER ERROR HANDLING
-// ✅ FIXED SELLER LOGIN
-const sellerLogin = useCallback(async (email: string, password: string) => {
-  try {
-    // Don't clear tokens before — the interceptor will send whatever exists
-    // which is fine since server validates credentials anyway
-    const { data } = await axios.post("/api/seller/login", { email, password });
-
-    if (data.success) {
-      // 1. Store token FIRST before any state updates
-      if (data.token) {
-        localStorage.setItem("seller_token", data.token);
-        document.cookie = `sellerToken=${data.token}; path=/; SameSite=strict; Max-Age=86400`;
-      }
-
-      // 2. Clear user token to avoid conflict
-      localStorage.removeItem("token");
-      document.cookie = "token=; Max-Age=0; path=/";
-
-      // 3. Update state
-      setSeller(data.seller);
-      setIsSeller(true);
-      setUser(null); // clear any user session
-      sessionStorage.removeItem("auth_expired");
-
-      toast.success("Seller login successful!");
-      setShowSellerLogin(false);
-
-      // 4. Navigate last
-      navigate("/seller");
+  const refreshAppData = useCallback(async () => {
+    const isSellerPage = window.location.pathname.startsWith("/seller");
+    if (isSellerPage) {
+      await Promise.allSettled([fetchProducts()]);
     } else {
-      toast.error(data.message || "Login failed");
+      await Promise.allSettled([fetchUser(), fetchSeller(), fetchProducts()]);
     }
-  } catch (error: any) {
-    console.error("Seller login error:", error);
-    toast.error(
-      error.response?.data?.message ||
-      error.response?.data?.error ||
-      "Seller login failed. Please check your credentials."
-    );
-  }
-}, [navigate]);
+  }, [fetchProducts, fetchSeller, fetchUser]);
 
-  const sellerSignup = useCallback(async (cafeName: string, email: string, password: string) => {
-    try {
-      const { data } = await axios.post("/api/seller/signup", { cafeName, email, password });
-      if (data.success) {
-        setSeller(data.seller);
-        setIsSeller(true);
-        if (data.token) {
-          localStorage.setItem("seller_token", data.token);
-          document.cookie = `sellerToken=${data.token}; path=/; SameSite=strict`;
+  // ✅ USER AUTH — key fix: mark skipNextCartSync so the sync effect doesn't 401
+  const login = useCallback(
+    async (email: string, password: string) => {
+      try {
+        const { data } = await axios.post("/api/user/login", { email, password });
+        if (data.success) {
+          setUser(data.user);
+          setCartItems(data.user?.cartItems || {});
+          if (data.token) localStorage.setItem("token", data.token);
+          else localStorage.removeItem("token");
+          localStorage.removeItem("seller_token");
+          document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
+          sessionStorage.removeItem("auth_expired");
+          skipNextCartSync.current = true; // 🔥 skip first cart sync
+          toast.success("Login successful");
+          setShowUserLogin(false);
+          navigate("/");
+        } else {
+          toast.error(data.message);
         }
-        localStorage.removeItem("token");
-        sessionStorage.removeItem("auth_expired");
-        toast.success("Seller account created!");
-        setShowSellerSignup(false);
-        navigate("/seller");
-      } else {
-        toast.error(data.message);
+      } catch (error: any) {
+        toast.error(error.response?.data?.message || "Login failed");
       }
-    } catch (error: any) {
-      console.error("Seller signup error:", error);
-      toast.error(error.response?.data?.message || "Seller signup failed");
-    }
-  }, [navigate]);
+    },
+    [navigate]
+  );
+
+  const signup = useCallback(
+    async (name: string, email: string, password: string) => {
+      try {
+        const { data } = await axios.post("/api/user/signup", {
+          name,
+          email,
+          password,
+        });
+        if (data.success) {
+          setUser(data.user);
+          setCartItems(data.user?.cartItems || {});
+          if (data.token) localStorage.setItem("token", data.token);
+          else localStorage.removeItem("token");
+          localStorage.removeItem("seller_token");
+          document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
+          sessionStorage.removeItem("auth_expired");
+          skipNextCartSync.current = true;
+          toast.success("Account created");
+          setShowUserSignup(false);
+          navigate("/");
+        } else {
+          toast.error(data.message);
+        }
+      } catch (error: any) {
+        toast.error(error.response?.data?.message || "Signup failed");
+      }
+    },
+    [navigate]
+  );
+
+  // ✅ SELLER LOGIN — sameSite=None; Secure on prod
+  const sellerLogin = useCallback(
+    async (email: string, password: string) => {
+      try {
+        const { data } = await axios.post("/api/seller/login", { email, password });
+        if (data.success) {
+          if (data.token) {
+            localStorage.setItem("seller_token", data.token);
+            document.cookie = `sellerToken=${data.token}; Max-Age=86400; ${cookieAttrs}`;
+          }
+          localStorage.removeItem("token");
+          document.cookie = `token=; Max-Age=0; ${cookieAttrs}`;
+          setSeller(data.seller);
+          setIsSeller(true);
+          setUser(null);
+          sessionStorage.removeItem("auth_expired");
+          toast.success("Seller login successful!");
+          setShowSellerLogin(false);
+          navigate("/seller");
+        } else {
+          toast.error(data.message || "Login failed");
+        }
+      } catch (error: any) {
+        console.error("Seller login error:", error);
+        toast.error(
+          error.response?.data?.message ||
+            error.response?.data?.error ||
+            "Seller login failed."
+        );
+      }
+    },
+    [navigate]
+  );
+
+  const sellerSignup = useCallback(
+    async (cafeName: string, email: string, password: string) => {
+      try {
+        const { data } = await axios.post("/api/seller/signup", {
+          cafeName,
+          email,
+          password,
+        });
+        if (data.success) {
+          setSeller(data.seller);
+          setIsSeller(true);
+          if (data.token) {
+            localStorage.setItem("seller_token", data.token);
+            document.cookie = `sellerToken=${data.token}; ${cookieAttrs}`;
+          }
+          localStorage.removeItem("token");
+          sessionStorage.removeItem("auth_expired");
+          toast.success("Seller account created!");
+          setShowSellerSignup(false);
+          navigate("/seller");
+        } else {
+          toast.error(data.message);
+        }
+      } catch (error: any) {
+        console.error("Seller signup error:", error);
+        toast.error(error.response?.data?.message || "Seller signup failed");
+      }
+    },
+    [navigate]
+  );
 
   const logout = useCallback(async () => {
-    try { await axios.get("/api/user/logout"); } catch {}
+    try {
+      await axios.get("/api/user/logout");
+    } catch {}
     setUser(null);
     setCartItems({});
     setSeller(null);
     setIsSeller(false);
     localStorage.removeItem("token");
     localStorage.removeItem("seller_token");
-    document.cookie = "sellerToken=; Max-Age=0";
+    document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
     sessionStorage.removeItem("auth_expired");
     toast.success("Logged out");
     navigate("/");
   }, [navigate]);
 
   const sellerLogout = useCallback(async () => {
-    try { await axios.get("/api/seller/logout"); } catch {}
+    try {
+      await axios.get("/api/seller/logout");
+    } catch {}
     setSeller(null);
     setIsSeller(false);
     localStorage.removeItem("seller_token");
     localStorage.removeItem("token");
-    document.cookie = "sellerToken=; Max-Age=0";
+    document.cookie = `sellerToken=; Max-Age=0; ${cookieAttrs}`;
     sessionStorage.removeItem("auth_expired");
     toast.success("Seller logged out");
     navigate("/");
   }, [navigate]);
 
   // Cart functions
-  const addToCart = useCallback((itemId: string) => {
-    if (!user) {
-      toast.error("Please login to add items to cart");
-      navigate("/login");
-      return;
-    }
-
-    setCartItems((prev) => ({
-      ...prev,
-      [itemId]: (prev[itemId] || 0) + 1,
-    }));
-    toast.success("Added to cart");
-  }, [navigate, user]);
+  const addToCart = useCallback(
+    (itemId: string) => {
+      if (!user) {
+        toast.error("Please login to add items to cart");
+        navigate("/login");
+        return;
+      }
+      setCartItems((prev) => ({ ...prev, [itemId]: (prev[itemId] || 0) + 1 }));
+      toast.success("Added to cart");
+    },
+    [navigate, user]
+  );
 
   const updateCart = useCallback((itemId: string, quantity: number) => {
     if (quantity <= 0) return removeCart(itemId);
@@ -400,9 +439,7 @@ const sellerLogin = useCallback(async (email: string, password: string) => {
 
   const clearCart = useCallback(async () => {
     setCartItems({});
-
     if (!user) return;
-
     try {
       await axios.post("/api/cart/update", { cartItems: {} });
     } catch (error) {
@@ -410,8 +447,10 @@ const sellerLogin = useCallback(async (email: string, password: string) => {
     }
   }, [user]);
 
-  const getCartCount = useCallback(() =>
-    Object.values(cartItems).reduce((a, b) => a + (b || 0), 0), [cartItems]);
+  const getCartCount = useCallback(
+    () => Object.values(cartItems).reduce((a, b) => a + (b || 0), 0),
+    [cartItems]
+  );
 
   const getCartAmount = useCallback(() => {
     let total = 0;
@@ -422,36 +461,32 @@ const sellerLogin = useCallback(async (email: string, password: string) => {
     return total;
   }, [cartItems, products]);
 
-  // ✅ INIT
+  // ✅ INIT — 🔥 FIX: removed the `return` that skipped fetchUser after auth_expired
   useEffect(() => {
     const init = async () => {
       setIsLoading(true);
       if (sessionStorage.getItem("auth_expired") === "true") {
         sessionStorage.removeItem("auth_expired");
-        setIsLoading(false);
-        return;
+        // DON'T return — still try to authenticate via /isauth
       }
-      await Promise.allSettled([fetchUser(), fetchSeller(), fetchProducts(), fetchCategories()]);
+      await Promise.allSettled([
+        fetchUser(),
+        fetchSeller(),
+        fetchProducts(),
+        fetchCategories(),
+      ]);
       setIsLoading(false);
     };
     init();
-  }, [fetchUser, fetchSeller, fetchProducts, fetchCategories]); // ✅ Added dependencies
+  }, [fetchUser, fetchSeller, fetchProducts, fetchCategories]);
 
-  // Auto refresh key app data when user returns to the tab or reconnects.
+  // Auto refresh
   useEffect(() => {
     const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void refreshAppData();
-      }
+      if (document.visibilityState === "visible") void refreshAppData();
     };
-
-    const handleFocus = () => {
-      void refreshAppData();
-    };
-
-    const handleOnline = () => {
-      void refreshAppData();
-    };
+    const handleFocus = () => void refreshAppData();
+    const handleOnline = () => void refreshAppData();
 
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("focus", handleFocus);
@@ -479,14 +514,16 @@ const sellerLogin = useCallback(async (email: string, password: string) => {
     }
   }, [showSellerLogin, showSellerSignup]);
 
-  // Cart sync
+  // ✅ Cart sync — 🔥 skip the first sync after login to avoid 401 race
   useEffect(() => {
     if (!user || isLoading) return;
-
+    if (skipNextCartSync.current) {
+      skipNextCartSync.current = false;
+      return;
+    }
     const timer = setTimeout(() => {
       axios.post("/api/cart/update", { cartItems }).catch(console.warn);
-    }, 1000);
-
+    }, 1500);
     return () => clearTimeout(timer);
   }, [cartItems, user, isLoading]);
 
@@ -501,13 +538,45 @@ const sellerLogin = useCallback(async (email: string, password: string) => {
   return (
     <AppContext.Provider
       value={{
-        axios, navigate, user, setUser, seller, setSeller, isSeller, setIsSeller,
-        products, categories, showUserLogin, setShowUserLogin, showUserSignup, setShowUserSignup,
-        showSellerLogin, setShowSellerLogin, showSellerSignup, setShowSellerSignup,
-        currency, login, signup, logout, sellerLogin, sellerSignup, sellerLogout,
-        addToCart, updateCart, removeCart, clearCart, cartItems, setCartItems, getCartCount, getCartAmount,
-        searchQuery, setSearchQuery, fetchProducts, fetchProduct, fetchCategories, isLoading,
-        
+        axios,
+        navigate,
+        user,
+        setUser,
+        seller,
+        setSeller,
+        isSeller,
+        setIsSeller,
+        products,
+        categories,
+        showUserLogin,
+        setShowUserLogin,
+        showUserSignup,
+        setShowUserSignup,
+        showSellerLogin,
+        setShowSellerLogin,
+        showSellerSignup,
+        setShowSellerSignup,
+        currency,
+        login,
+        signup,
+        logout,
+        sellerLogin,
+        sellerSignup,
+        sellerLogout,
+        addToCart,
+        updateCart,
+        removeCart,
+        clearCart,
+        cartItems,
+        setCartItems,
+        getCartCount,
+        getCartAmount,
+        searchQuery,
+        setSearchQuery,
+        fetchProducts,
+        fetchProduct,
+        fetchCategories,
+        isLoading,
       }}
     >
       {children}
