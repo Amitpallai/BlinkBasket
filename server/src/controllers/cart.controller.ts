@@ -1,7 +1,11 @@
 import { Request, Response } from "express";
 import userModel from "../models/User";
 
-// Define cart type (adjust based on your schema)
+// 🔥 Extend Express Request to include userId (set by authUser middleware)
+interface AuthRequest extends Request {
+    userId?: string;
+}
+
 interface CartItems {
     [key: string]: number; // e.g. itemId: quantity
 }
@@ -11,11 +15,11 @@ interface UpdateCartBody {
 }
 
 export const updateCart = async (
-    req: Request<{}, {}, UpdateCartBody>,
+    req: AuthRequest,                              // 🔥 use AuthRequest, not Request
     res: Response
 ): Promise<Response> => {
     try {
-        const { cartItems } = req.body;
+        const { cartItems } = req.body as UpdateCartBody;
         const userId = req.userId;
 
         if (!userId) {
